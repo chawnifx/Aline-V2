@@ -1,0 +1,12 @@
+{
+  "background_color": "#ffffff",
+  "dir": "ltr",
+  "display": "standalone",
+  "name": "aline-v2",
+  "orientation": "any",
+  "scope": "/",
+  "short_name": "agent-6b183dad9f4c3f909b9f0b72--aline-v2.netlify",
+  "start_url": "/",
+  "theme_color": "#ffffff",
+  "id": "Aline-v2"
+}
