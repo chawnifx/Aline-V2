@@ -1,0 +1,116 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Play, X } from 'lucide-react';
+import { makeSafeId } from '../lib/m3uParser';
+import type { IptvSourceConfig, SeriesEpisode, SeriesItem, WatchProgressRecord } from '../types/iptv';
+
+interface SeriesDetailModalProps {
+  series: SeriesItem;
+  activeSource?: IptvSourceConfig;
+  progressMap: Map<string, WatchProgressRecord>;
+  onClose: () => void;
+  onPlayEpisode: (ep: SeriesEpisode, resumeSec?: number) => void;
+}
+
+export function SeriesDetailModal({ series, activeSource, progressMap, onClose, onPlayEpisode }: SeriesDetailModalProps) {
+  const [episodes, setEpisodes] = useState<SeriesEpisode[]>(series.episodes);
+
+  useEffect(() => {
+    setEpisodes(series.episodes);
+    if (series.episodes.length === 0 && series.seriesId && activeSource?.type === 'xtream' && activeSource.username && activeSource.password) {
+      fetch('/api/xtream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          serverUrl: activeSource.url,
+          username: activeSource.username,
+          password: activeSource.password,
+          action: 'get_series_info',
+          seriesId: String(series.seriesId),
+        }),
+      })
+        .then((r) => r.json())
+        .then((data: { episodes?: Record<string, Array<Record<string, unknown>>> }) => {
+          if (!data?.episodes) return;
+          const baseOrigin = new URL(activeSource.url).origin;
+          const uEnc = encodeURIComponent(activeSource.username || '');
+          const pEnc = encodeURIComponent(activeSource.password || '');
+          const loaded: SeriesEpisode[] = [];
+          Object.entries(data.episodes).forEach(([seasonKey, list]) => {
+            if (!Array.isArray(list)) return;
+            list.forEach((ep, idx) => {
+              loaded.push({
+                id: makeSafeId(`${series.id}_ep_${String(ep.id ?? idx)}`),
+                seasonNumber: Number(seasonKey) || 1,
+                episodeNumber: Number(ep.episode_num ?? idx + 1),
+                title: String(ep.title || `Episode ${idx + 1}`),
+                streamUrl: `${baseOrigin}/series/${uEnc}/${pEnc}/${String(ep.id)}.${String(ep.container_extension || 'mp4')}`,
+              });
+            });
+          });
+          setEpisodes(loaded);
+        })
+        .catch(() => {});
+    }
+  }, [activeSource, series]);
+
+  const seasons = useMemo(() => {
+    const s = Array.from(new Set(episodes.map((e) => e.seasonNumber))).sort((a, b) => a - b);
+    return s.length > 0 ? s : [1];
+  }, [episodes]);
+  const [season, setSeason] = useState<number>(seasons[0] || 1);
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4">
+      <div className="max-w-2xl w-full max-h-[85vh] bg-[#121721] border border-white/10 rounded-xl overflow-hidden flex flex-col">
+        <div className="p-5 border-b border-white/10 flex items-center justify-between">
+          <div>
+            <p className="text-xs text-amber-400">{series.group}</p>
+            <h2 className="text-xl font-semibold text-white">{series.title}</h2>
+          </div>
+          <button type="button" onClick={onClose} className="p-2 text-slate-400 hover:text-white">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="px-5 py-3 border-b border-white/5 flex gap-2 overflow-x-auto">
+          {seasons.map((s) => (
+            <button
+              key={s}
+              type="button"
+              onClick={() => setSeason(s)}
+              className={`px-3 py-1.5 text-xs rounded-lg ${season === s ? 'bg-amber-500 text-slate-950 font-semibold' : 'bg-[#0A0D12] text-slate-300'}`}
+            >
+              Season {s}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex-1 overflow-y-auto divide-y divide-white/5 px-5">
+          {episodes
+            .filter((e) => e.seasonNumber === season)
+            .map((ep) => {
+              const prog = progressMap.get(ep.id);
+              return (
+                <div key={ep.id} className="py-3 flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <p className="text-xs font-mono-tabular text-amber-400">
+                      S{String(ep.seasonNumber).padStart(2, '0')}E{String(ep.episodeNumber).padStart(2, '0')}
+                    </p>
+                    <p className="text-sm text-white truncate">{ep.title}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onPlayEpisode(ep, prog?.positionSec)}
+                    className="px-3.5 py-2 rounded-lg bg-amber-500 text-slate-950 text-xs font-semibold flex items-center gap-1"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-slate-950" />
+                    {prog && prog.positionSec > 5 ? 'Resume' : 'Play'}
+                  </button>
+                </div>
+              );
+            })}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,123 @@
+import { useMemo, useState } from 'react';
+import { CalendarClock, Heart, Play } from 'lucide-react';
+import type { ChannelItem, EpgProgram } from '../types/iptv';
+
+interface EpgTimelineViewProps {
+  channels: ChannelItem[];
+  epgPrograms: EpgProgram[];
+  favoriteIds: Set<string>;
+  onPlayChannel: (channel: ChannelItem) => void;
+  onToggleFavorite: (channel: ChannelItem) => void;
+}
+
+function formatClock(ms: number): string {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+export function EpgTimelineView({
+  channels,
+  epgPrograms,
+  favoriteIds,
+  onPlayChannel,
+  onToggleFavorite,
+}: EpgTimelineViewProps) {
+  const [selectedGroup, setSelectedGroup] = useState('ALL');
+  const [focusedId, setFocusedId] = useState<string | null>(channels[0]?.id ?? null);
+
+  const groups = useMemo(() => ['ALL', ...Array.from(new Set(channels.map((c) => c.group)))], [channels]);
+  const filtered = useMemo(
+    () => (selectedGroup === 'ALL' ? channels : channels.filter((c) => c.group === selectedGroup)),
+    [channels, selectedGroup]
+  );
+  const selected = filtered.find((c) => c.id === focusedId) || filtered[0] || null;
+  const nowMs = Date.now();
+  const programs = useMemo(
+    () => (selected ? epgPrograms.filter((p) => p.channelId === selected.id).sort((a, b) => a.startMs - b.startMs) : []),
+    [epgPrograms, selected]
+  );
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+        {groups.map((grp) => (
+          <button
+            key={grp}
+            type="button"
+            onClick={() => setSelectedGroup(grp)}
+            className={`px-3.5 py-2 text-xs font-medium rounded-lg whitespace-nowrap ${
+              selectedGroup === grp ? 'bg-amber-500 text-slate-950 font-semibold' : 'bg-[#121721] text-slate-300 border border-white/10'
+            }`}
+          >
+            {grp === 'ALL' ? 'الكل / All' : grp}
+          </button>
+        ))}
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="lg:col-span-7 bg-[#121721] border border-white/10 rounded-xl divide-y divide-white/5 overflow-hidden">
+          {filtered.map((ch) => {
+            const current = epgPrograms.find((p) => p.channelId === ch.id && p.startMs <= nowMs && p.endMs > nowMs);
+            const isFav = favoriteIds.has(ch.id);
+            return (
+              <div key={ch.id} className="px-4 py-3.5 flex items-center justify-between gap-3">
+                <button type="button" onClick={() => setFocusedId(ch.id)} className="flex-1 min-w-0 text-start">
+                  <div className="flex items-center gap-2 text-xs text-slate-400">
+                    <span className="font-mono-tabular text-amber-400">{ch.channelNumber || '—'}</span>
+                    <span>·</span>
+                    <span className="text-sm font-semibold text-white truncate">{ch.name}</span>
+                  </div>
+                  {current && <p className="text-xs text-slate-400 truncate mt-1">{current.title}</p>}
+                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onToggleFavorite(ch)}
+                    className={`p-2 rounded-lg ${isFav ? 'text-amber-400' : 'text-slate-400'}`}
+                  >
+                    <Heart className={`w-4 h-4 ${isFav ? 'fill-amber-400' : ''}`} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onPlayChannel(ch)}
+                    className="px-3 py-2 rounded-lg bg-amber-500 text-slate-950 text-xs font-semibold flex items-center gap-1"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-slate-950" />
+                    Play
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="lg:col-span-5 bg-[#121721] border border-white/10 rounded-xl p-5 space-y-3">
+          {selected && (
+            <>
+              <div className="flex items-center gap-2 text-xs text-amber-400 font-semibold">
+                <CalendarClock className="w-4 h-4" />
+                <span>EPG · {selected.name}</span>
+              </div>
+              {programs.map((prog) => {
+                const liveNow = prog.startMs <= nowMs && prog.endMs > nowMs;
+                return (
+                  <div
+                    key={prog.id}
+                    className={`p-3 rounded-lg border ${liveNow ? 'bg-amber-500/10 border-amber-500/40' : 'bg-[#0A0D12]/60 border-white/5'}`}
+                  >
+                    <div className="flex justify-between text-xs text-slate-400 mb-1">
+                      <span className="font-mono-tabular">{formatClock(prog.startMs)} – {formatClock(prog.endMs)}</span>
+                      {liveNow && <span className="text-amber-400 font-semibold">On Now</span>}
+                    </div>
+                    <p className="text-sm font-medium text-white">{prog.title}</p>
+                    <p className="text-xs text-slate-400 mt-0.5">{prog.description}</p>
+                  </div>
+                );
+              })}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

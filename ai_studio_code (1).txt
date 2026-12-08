@@ -1,0 +1,375 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Hls from 'hls.js';
+import {
+  ChevronDown,
+  ChevronUp,
+  Heart,
+  ListVideo,
+  Maximize2,
+  Minimize2,
+  Pause,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  RotateCw,
+  Shield,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import type { ActivePlayback, ChannelItem, EpgProgram } from '../types/iptv';
+
+interface VideoPlayerModalProps {
+  playback: ActivePlayback;
+  channels: ChannelItem[];
+  epgPrograms: EpgProgram[];
+  isFavorite: boolean;
+  onClose: () => void;
+  onToggleFavorite: () => void;
+  onSwitchChannel: (channel: ChannelItem) => void;
+  onSaveProgress: (positionSec: number, durationSec: number) => void;
+}
+
+function formatTime(totalSeconds: number): string {
+  if (!Number.isFinite(totalSeconds) || totalSeconds < 0) return '00:00';
+  const s = Math.floor(totalSeconds);
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  if (hrs > 0) return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export function VideoPlayerModal({
+  playback,
+  channels,
+  epgPrograms,
+  isFavorite,
+  onClose,
+  onToggleFavorite,
+  onSwitchChannel,
+  onSaveProgress,
+}: VideoPlayerModalProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const hlsRef = useRef<Hls | null>(null);
+  const lastSavedAtRef = useRef<number>(0);
+
+  const [useProxy, setUseProxy] = useState(false);
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [isMuted, setIsMuted] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showChannelDrawer, setShowChannelDrawer] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [streamError, setStreamError] = useState<string | null>(null);
+
+  const effectiveUrl = useMemo(
+    () => (useProxy ? `/api/proxy/stream?url=${encodeURIComponent(playback.streamUrl)}` : playback.streamUrl),
+    [playback.streamUrl, useProxy]
+  );
+
+  const channelEpg = useMemo(() => {
+    if (playback.mediaType !== 'live') return { now: undefined, next: undefined };
+    const nowMs = Date.now();
+    const list = epgPrograms.filter((p) => p.channelId === playback.mediaId).sort((a, b) => a.startMs - b.startMs);
+    const now = list.find((p) => p.startMs <= nowMs && p.endMs > nowMs);
+    const next = list.find((p) => p.startMs >= (now ? now.endMs : nowMs));
+    return { now, next };
+  }, [epgPrograms, playback.mediaId, playback.mediaType]);
+
+  const currentChannelIdx = useMemo(() => channels.findIndex((c) => c.id === playback.mediaId), [channels, playback.mediaId]);
+
+  const persistProgress = useCallback(
+    (force = false) => {
+      const video = videoRef.current;
+      if (!video) return;
+      const now = Date.now();
+      if (!force && now - lastSavedAtRef.current < 10000) return;
+      const pos = video.currentTime || 0;
+      const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+      if (playback.mediaType !== 'live' && pos > 2 && dur > 5) {
+        lastSavedAtRef.current = now;
+        onSaveProgress(pos, dur);
+      }
+    },
+    [onSaveProgress, playback.mediaType]
+  );
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    setStreamError(null);
+    if (hlsRef.current) {
+      hlsRef.current.destroy();
+      hlsRef.current = null;
+    }
+
+    const looksLikeHls = playback.streamUrl.toLowerCase().includes('.m3u8') || playback.mediaType === 'live';
+    const applyResume = () => {
+      if (
+        playback.mediaType !== 'live' &&
+        playback.resumePositionSec &&
+        playback.resumePositionSec > 5 &&
+        Number.isFinite(video.duration) &&
+        playback.resumePositionSec < video.duration - 5
+      ) {
+        video.currentTime = playback.resumePositionSec;
+      }
+    };
+
+    if (looksLikeHls && Hls.isSupported()) {
+      const hls = new Hls({ enableWorker: true, lowLatencyMode: playback.mediaType === 'live' });
+      hlsRef.current = hls;
+      hls.loadSource(effectiveUrl);
+      hls.attachMedia(video);
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        applyResume();
+        void video.play().catch(() => setIsPlaying(false));
+      });
+      hls.on(Hls.Events.ERROR, (_e, data) => {
+        if (data.fatal) setStreamError('Stream blocked or unavailable. Try Stream Proxy.');
+      });
+    } else {
+      video.src = effectiveUrl;
+      video.addEventListener(
+        'loadedmetadata',
+        () => {
+          applyResume();
+          void video.play().catch(() => setIsPlaying(false));
+        },
+        { once: true }
+      );
+    }
+
+    return () => {
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+    };
+  }, [effectiveUrl, playback.mediaType, playback.resumePositionSec, playback.streamUrl]);
+
+  const togglePlay = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.paused) {
+      void video.play();
+      setIsPlaying(true);
+    } else {
+      video.pause();
+      setIsPlaying(false);
+      persistProgress(true);
+    }
+  }, [persistProgress]);
+
+  const zapChannel = useCallback(
+    (dir: -1 | 1) => {
+      if (playback.mediaType !== 'live' || channels.length === 0) return;
+      const base = currentChannelIdx >= 0 ? currentChannelIdx : 0;
+      onSwitchChannel(channels[(base + dir + channels.length) % channels.length]);
+    },
+    [channels, currentChannelIdx, onSwitchChannel, playback.mediaType]
+  );
+
+  return (
+    <div ref={containerRef} className="fixed inset-0 z-50 bg-black/95 flex flex-col justify-between">
+      <div className="flex items-center justify-between px-5 py-4 bg-gradient-to-b from-black/90 to-transparent">
+        <div className="min-w-0">
+          <p className="text-xs text-amber-400 font-semibold">{playback.mediaType.toUpperCase()}</p>
+          <h2 className="text-lg font-semibold text-white truncate">{playback.title}</h2>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setUseProxy((p) => !p)}
+            className={`px-3 py-2 rounded-lg text-xs border flex items-center gap-1.5 ${
+              useProxy ? 'bg-amber-500/20 border-amber-500 text-amber-300' : 'bg-white/5 border-white/10 text-slate-300'
+            }`}
+          >
+            <Shield className="w-3.5 h-3.5" />
+            <span>Proxy</span>
+          </button>
+          {playback.mediaType === 'live' && channels.length > 1 && (
+            <button
+              type="button"
+              onClick={() => setShowChannelDrawer((p) => !p)}
+              className="px-3 py-2 rounded-lg text-xs bg-white/5 border border-white/10 text-slate-200 flex items-center gap-1.5"
+            >
+              <ListVideo className="w-3.5 h-3.5" />
+              <span>Channels</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onToggleFavorite}
+            className={`p-2 rounded-lg border ${isFavorite ? 'border-amber-500 text-amber-400' : 'border-white/10 text-slate-300'}`}
+          >
+            <Heart className={`w-4 h-4 ${isFavorite ? 'fill-amber-400' : ''}`} />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              persistProgress(true);
+              onClose();
+            }}
+            className="p-2 rounded-lg bg-white/10 text-white"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      <div className="relative flex-1 flex items-center justify-center overflow-hidden">
+        <video
+          ref={videoRef}
+          className="w-full h-full max-h-[80vh] object-contain"
+          playsInline
+          onClick={togglePlay}
+          onTimeUpdate={() => {
+            const v = videoRef.current;
+            if (!v) return;
+            setCurrentTime(v.currentTime || 0);
+            if (Number.isFinite(v.duration)) setDuration(v.duration);
+            persistProgress(false);
+          }}
+          onError={() => setStreamError('Stream unavailable. Try enabling Stream Proxy.')}
+        />
+
+        {streamError && (
+          <div className="absolute inset-0 flex items-center justify-center bg-black/80 p-6">
+            <div className="bg-[#121721] border border-white/10 rounded-xl p-6 text-center space-y-4 max-w-sm">
+              <p className="text-sm text-slate-200">{streamError}</p>
+              {!useProxy && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStreamError(null);
+                    setUseProxy(true);
+                  }}
+                  className="px-4 py-2 text-xs font-semibold bg-amber-500 text-slate-950 rounded-lg inline-flex items-center gap-2"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Retry via Proxy
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {showChannelDrawer && playback.mediaType === 'live' && (
+          <div className="absolute top-2 bottom-2 end-4 w-64 bg-[#121721]/95 border border-white/10 rounded-xl overflow-y-auto divide-y divide-white/5">
+            {channels.map((ch) => (
+              <button
+                key={ch.id}
+                type="button"
+                onClick={() => onSwitchChannel(ch)}
+                className={`w-full text-start px-4 py-2.5 text-sm truncate ${
+                  ch.id === playback.mediaId ? 'bg-amber-500/20 text-amber-300' : 'text-slate-300 hover:bg-white/5'
+                }`}
+              >
+                {ch.channelNumber ? `${ch.channelNumber}. ` : ''}
+                {ch.name}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="px-5 py-4 bg-gradient-to-t from-black/95 to-transparent space-y-3">
+        {playback.mediaType === 'live' && (channelEpg.now || channelEpg.next) && (
+          <div className="flex flex-wrap justify-between gap-2 text-xs text-slate-300 border-b border-white/10 pb-2">
+            {channelEpg.now && <span>On Now: {channelEpg.now.title}</span>}
+            {channelEpg.next && <span className="text-slate-400">Up Next: {channelEpg.next.title}</span>}
+          </div>
+        )}
+
+        {playback.mediaType !== 'live' && duration > 0 && (
+          <div className="flex items-center gap-3">
+            <span className="font-mono-tabular text-xs text-slate-300">{formatTime(currentTime)}</span>
+            <input
+              type="range"
+              min={0}
+              max={duration}
+              value={currentTime}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (videoRef.current) videoRef.current.currentTime = v;
+                setCurrentTime(v);
+              }}
+              className="flex-1 accent-amber-500"
+            />
+            <span className="font-mono-tabular text-xs text-slate-400">{formatTime(duration)}</span>
+          </div>
+        )}
+
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={togglePlay} className="p-2.5 rounded-lg bg-amber-500 text-slate-950">
+              {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+            </button>
+            {playback.mediaType !== 'live' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (videoRef.current) videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime - 10);
+                  }}
+                  className="p-2 rounded-lg bg-white/10 text-white"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (videoRef.current) videoRef.current.currentTime += 10;
+                  }}
+                  className="p-2 rounded-lg bg-white/10 text-white"
+                >
+                  <RotateCw className="w-4 h-4" />
+                </button>
+              </>
+            )}
+            {playback.mediaType === 'live' && (
+              <>
+                <button type="button" onClick={() => zapChannel(-1)} className="p-2 rounded-lg bg-white/10 text-white">
+                  <ChevronUp className="w-4 h-4" />
+                </button>
+                <button type="button" onClick={() => zapChannel(1)} className="p-2 rounded-lg bg-white/10 text-white">
+                  <ChevronDown className="w-4 h-4" />
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                if (!videoRef.current) return;
+                videoRef.current.muted = !videoRef.current.muted;
+                setIsMuted(videoRef.current.muted);
+              }}
+              className="p-2 rounded-lg bg-white/10 text-white"
+            >
+              {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={async () => {
+              if (!containerRef.current) return;
+              if (!document.fullscreenElement) {
+                await containerRef.current.requestFullscreen().catch(() => {});
+                setIsFullscreen(true);
+              } else {
+                await document.exitFullscreen().catch(() => {});
+                setIsFullscreen(false);
+              }
+            }}
+            className="p-2 rounded-lg bg-white/10 text-white"
+          >
+            {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

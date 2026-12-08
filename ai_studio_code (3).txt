@@ -1,0 +1,249 @@
+import { useState } from 'react';
+import { FileUp, Link2, Server, X } from 'lucide-react';
+import { makeSafeId, parseM3uContent, sanitizeStreamUrl } from '../lib/m3uParser';
+import type { ChannelItem, IptvSourceConfig, SeriesItem, VodMovie } from '../types/iptv';
+
+interface SourcesModalProps {
+  onClose: () => void;
+  onSourceLoaded: (bundle: {
+    source: IptvSourceConfig;
+    channels: ChannelItem[];
+    movies: VodMovie[];
+    series: SeriesItem[];
+  }) => void;
+}
+
+export function SourcesModal({ onClose, onSourceLoaded }: SourcesModalProps) {
+  const [tab, setTab] = useState<'m3u_url' | 'm3u_file' | 'xtream'>('m3u_url');
+  const [sourceName, setSourceName] = useState('');
+  const [m3uUrl, setM3uUrl] = useState('');
+  const [xtreamServer, setXtreamServer] = useState('');
+  const [xtreamUser, setXtreamUser] = useState('');
+  const [xtreamPass, setXtreamPass] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleLoadM3uUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    const safeUrl = sanitizeStreamUrl(m3uUrl);
+    if (!safeUrl) {
+      setError('Enter a valid http:// or https:// M3U URL.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const resp = await fetch('/api/proxy/m3u', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: safeUrl }),
+      });
+      const data = (await resp.json()) as { content?: string; error?: string };
+      if (!resp.ok || !data.content) throw new Error(data.error || 'Failed to load playlist.');
+      const sourceId = makeSafeId(`m3u_${Date.now()}`);
+      const parsed = parseM3uContent(data.content, sourceId);
+      const total = parsed.channels.length + parsed.movies.length + parsed.series.length;
+      const now = Date.now();
+      onSourceLoaded({
+        source: {
+          id: sourceId,
+          name: sourceName.trim() || new URL(safeUrl).hostname,
+          type: 'm3u_url',
+          url: safeUrl,
+          channelCount: total,
+          createdAtMs: now,
+          updatedAtMs: now,
+        },
+        ...parsed,
+      });
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load playlist.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleFileUpload = async (file: File | undefined) => {
+    if (!file) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const text = await file.text();
+      const sourceId = makeSafeId(`file_${Date.now()}`);
+      const parsed = parseM3uContent(text, sourceId);
+      const total = parsed.channels.length + parsed.movies.length + parsed.series.length;
+      const now = Date.now();
+      onSourceLoaded({
+        source: {
+          id: sourceId,
+          name: sourceName.trim() || file.name,
+          type: 'm3u_text',
+          url: `file://${file.name}`,
+          channelCount: total,
+          createdAtMs: now,
+          updatedAtMs: now,
+        },
+        ...parsed,
+      });
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Invalid file.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleConnectXtream = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    const safeServer = sanitizeStreamUrl(xtreamServer);
+    if (!safeServer || !xtreamUser.trim() || !xtreamPass.trim()) {
+      setError('Server URL, username, and password are required.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const baseOrigin = new URL(safeServer).origin;
+      const callApi = async (action: string) => {
+        const res = await fetch('/api/xtream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ serverUrl: baseOrigin, username: xtreamUser.trim(), password: xtreamPass.trim(), action }),
+        });
+        return res.ok ? res.json() : [];
+      };
+      const auth = (await callApi('auth')) as { user_info?: { auth?: number } };
+      if (!auth?.user_info || auth.user_info.auth === 0) throw new Error('Xtream login failed.');
+
+      const [liveStreams, vodStreams, seriesList] = await Promise.all([
+        callApi('get_live_streams'),
+        callApi('get_vod_streams'),
+        callApi('get_series'),
+      ]);
+
+      const sourceId = makeSafeId(`xt_${Date.now()}`);
+      const uEnc = encodeURIComponent(xtreamUser.trim());
+      const pEnc = encodeURIComponent(xtreamPass.trim());
+
+      const channels: ChannelItem[] = Array.isArray(liveStreams)
+        ? liveStreams.slice(0, 1000).map((it: Record<string, unknown>, idx: number) => ({
+            id: makeSafeId(`${sourceId}_l_${String(it.stream_id ?? idx)}`),
+            sourceId,
+            name: String(it.name || `Channel ${idx + 1}`),
+            group: 'Live TV',
+            streamUrl: `${baseOrigin}/live/${uEnc}/${pEnc}/${String(it.stream_id)}.m3u8`,
+            channelNumber: String(it.num ?? idx + 1),
+          }))
+        : [];
+
+      const movies: VodMovie[] = Array.isArray(vodStreams)
+        ? vodStreams.slice(0, 1000).map((it: Record<string, unknown>, idx: number) => ({
+            id: makeSafeId(`${sourceId}_m_${String(it.stream_id ?? idx)}`),
+            sourceId,
+            title: String(it.name || `Movie ${idx + 1}`),
+            group: 'Movies',
+            streamUrl: `${baseOrigin}/movie/${uEnc}/${pEnc}/${String(it.stream_id)}.${String(it.container_extension || 'mp4')}`,
+          }))
+        : [];
+
+      const series: SeriesItem[] = Array.isArray(seriesList)
+        ? seriesList.slice(0, 400).map((it: Record<string, unknown>, idx: number) => ({
+            id: makeSafeId(`${sourceId}_s_${String(it.series_id ?? idx)}`),
+            sourceId,
+            title: String(it.name || `Series ${idx + 1}`),
+            group: 'Series',
+            seriesId: Number(it.series_id),
+            episodes: [],
+          }))
+        : [];
+
+      const now = Date.now();
+      onSourceLoaded({
+        source: {
+          id: sourceId,
+          name: sourceName.trim() || new URL(baseOrigin).hostname,
+          type: 'xtream',
+          url: baseOrigin,
+          username: xtreamUser.trim(),
+          password: xtreamPass.trim(),
+          channelCount: channels.length + movies.length + series.length,
+          createdAtMs: now,
+          updatedAtMs: now,
+        },
+        channels,
+        movies,
+        series,
+      });
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Connection failed.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
+      <div className="max-w-lg w-full bg-[#121721] border border-white/10 rounded-xl p-6 space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg font-semibold text-white">إضافة مصدر / Add Source</h2>
+          <button type="button" onClick={onClose} className="text-slate-400 hover:text-white">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-3 gap-1 p-1 bg-[#0A0D12] rounded-lg">
+          <button type="button" onClick={() => setTab('m3u_url')} className={`py-2 text-xs rounded-md flex items-center justify-center gap-1 ${tab === 'm3u_url' ? 'bg-amber-500 text-slate-950 font-semibold' : 'text-slate-400'}`}>
+            <Link2 className="w-3.5 h-3.5" /> M3U URL
+          </button>
+          <button type="button" onClick={() => setTab('m3u_file')} className={`py-2 text-xs rounded-md flex items-center justify-center gap-1 ${tab === 'm3u_file' ? 'bg-amber-500 text-slate-950 font-semibold' : 'text-slate-400'}`}>
+            <FileUp className="w-3.5 h-3.5" /> File
+          </button>
+          <button type="button" onClick={() => setTab('xtream')} className={`py-2 text-xs rounded-md flex items-center justify-center gap-1 ${tab === 'xtream' ? 'bg-amber-500 text-slate-950 font-semibold' : 'text-slate-400'}`}>
+            <Server className="w-3.5 h-3.5" /> Xtream
+          </button>
+        </div>
+
+        <input
+          type="text"
+          value={sourceName}
+          onChange={(e) => setSourceName(e.target.value)}
+          placeholder="Source name (optional)"
+          className="w-full px-3.5 py-2.5 text-sm bg-[#0A0D12] border border-white/10 rounded-lg text-white"
+        />
+
+        {error && <p className="text-xs text-red-400">{error}</p>}
+
+        {tab === 'm3u_url' && (
+          <form onSubmit={handleLoadM3uUrl} className="space-y-3">
+            <input type="url" required value={m3uUrl} onChange={(e) => setM3uUrl(e.target.value)} placeholder="https://example.com/playlist.m3u8" className="w-full px-3.5 py-2.5 text-sm bg-[#0A0D12] border border-white/10 rounded-lg text-white" />
+            <button type="submit" disabled={loading} className="w-full py-2.5 rounded-lg bg-amber-500 text-slate-950 text-xs font-semibold">
+              {loading ? 'Loading...' : 'Connect & Load'}
+            </button>
+          </form>
+        )}
+
+        {tab === 'm3u_file' && (
+          <label className="block p-6 border border-dashed border-white/20 rounded-xl text-center text-xs text-slate-300 cursor-pointer">
+            Choose .m3u or .m3u8 file
+            <input type="file" accept=".m3u,.m3u8,text/plain" className="hidden" onChange={(e) => void handleFileUpload(e.target.files?.[0])} />
+          </label>
+        )}
+
+        {tab === 'xtream' && (
+          <form onSubmit={handleConnectXtream} className="space-y-3">
+            <input type="url" required value={xtreamServer} onChange={(e) => setXtreamServer(e.target.value)} placeholder="http://server:8080" className="w-full px-3.5 py-2.5 text-sm bg-[#0A0D12] border border-white/10 rounded-lg text-white" />
+            <div className="grid grid-cols-2 gap-2">
+              <input type="text" required value={xtreamUser} onChange={(e) => setXtreamUser(e.target.value)} placeholder="Username" className="px-3.5 py-2.5 text-sm bg-[#0A0D12] border border-white/10 rounded-lg text-white" />
+              <input type="password" required value={xtreamPass} onChange={(e) => setXtreamPass(e.target.value)} placeholder="Password" className="px-3.5 py-2.5 text-sm bg-[#0A0D12] border border-white/10 rounded-lg text-white" />
+            </div>
+            <button type="submit" disabled={loading} className="w-full py-2.5 rounded-lg bg-amber-500 text-slate-950 text-xs font-semibold">
+              {loading ? 'Loading...' : 'Connect Xtream'}
+            </button>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}

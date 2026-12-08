@@ -1,0 +1,21 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body {
+    background-color: #0a0d12;
+    color: #f1f5f9;
+    font-family: system-ui, -apple-system, sans-serif;
+  }
+}
+
+.font-mono-tabular {
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tv-mode button:focus-visible,
+.tv-mode input:focus-visible {
+  outline: 2px solid #f59e0b;
+  outline-offset: 3px;
+}

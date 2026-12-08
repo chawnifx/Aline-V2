@@ -1,0 +1,376 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Clapperboard, Film, Heart, Home, Languages, Monitor, Plus, Search, Server, Trash2, Tv } from 'lucide-react';
+import { EpgTimelineView } from './components/EpgTimelineView';
+import { SeriesDetailModal } from './components/SeriesDetailModal';
+import { SourcesModal } from './components/SourcesModal';
+import { VideoPlayerModal } from './components/VideoPlayerModal';
+import { DEMO_CHANNELS, DEMO_MOVIES, DEMO_SERIES, DEMO_SOURCE_CONFIG, DEMO_SOURCE_ID, generateEpgForChannels } from './lib/demoCatalog';
+import type { ActivePlayback, ChannelItem, FavoriteRecord, IptvSourceConfig, Language, NavSection, SeriesItem, VodMovie, WatchProgressRecord } from './types/iptv';
+
+function loadJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export default function App() {
+  const [lang, setLang] = useState<Language>(() => loadJson('jamrun_lang', 'ar'));
+  const [tvMode, setTvMode] = useState(false);
+  const [section, setSection] = useState<NavSection>('home');
+  const [search, setSearch] = useState('');
+
+  const [sources, setSources] = useState<IptvSourceConfig[]>(() => {
+    const saved = loadJson<IptvSourceConfig[]>('jamrun_sources', []);
+    return saved.some((s) => s.id === DEMO_SOURCE_ID) ? saved : [DEMO_SOURCE_CONFIG, ...saved];
+  });
+  const [activeSourceId, setActiveSourceId] = useState(DEMO_SOURCE_ID);
+  const [catalogBySource, setCatalogBySource] = useState<
+    Record<string, { channels: ChannelItem[]; movies: VodMovie[]; series: SeriesItem[] }>
+  >({
+    [DEMO_SOURCE_ID]: { channels: DEMO_CHANNELS, movies: DEMO_MOVIES, series: DEMO_SERIES },
+  });
+
+  const [favorites, setFavorites] = useState<FavoriteRecord[]>(() => loadJson('jamrun_favorites', []));
+  const [progressList, setProgressList] = useState<WatchProgressRecord[]>(() => loadJson('jamrun_progress', []));
+  const [showSourcesModal, setShowSourcesModal] = useState(false);
+  const [selectedSeries, setSelectedSeries] = useState<SeriesItem | null>(null);
+  const [activePlayback, setActivePlayback] = useState<ActivePlayback | null>(null);
+
+  useEffect(() => {
+    localStorage.setItem('jamrun_lang', JSON.stringify(lang));
+    document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+  }, [lang]);
+  useEffect(() => localStorage.setItem('jamrun_sources', JSON.stringify(sources)), [sources]);
+  useEffect(() => localStorage.setItem('jamrun_favorites', JSON.stringify(favorites)), [favorites]);
+  useEffect(() => localStorage.setItem('jamrun_progress', JSON.stringify(progressList)), [progressList]);
+
+  const activeCatalog = catalogBySource[activeSourceId] || catalogBySource[DEMO_SOURCE_ID];
+  const activeSource = sources.find((s) => s.id === activeSourceId) || DEMO_SOURCE_CONFIG;
+  const epgPrograms = useMemo(() => generateEpgForChannels(activeCatalog.channels), [activeCatalog.channels]);
+  const favoriteIds = useMemo(() => new Set(favorites.map((f) => f.mediaId)), [favorites]);
+  const progressMap = useMemo(() => new Map(progressList.map((p) => [p.mediaId, p])), [progressList]);
+
+  const toggleFavorite = (item: Omit<FavoriteRecord, 'createdAtMs'>) => {
+    setFavorites((prev) =>
+      prev.some((f) => f.mediaId === item.mediaId)
+        ? prev.filter((f) => f.mediaId !== item.mediaId)
+        : [{ ...item, createdAtMs: Date.now() }, ...prev]
+    );
+  };
+
+  const q = search.trim().toLowerCase();
+  const filteredChannels = activeCatalog.channels.filter((c) => !q || c.name.toLowerCase().includes(q));
+  const filteredMovies = activeCatalog.movies.filter((m) => !q || m.title.toLowerCase().includes(q));
+  const filteredSeries = activeCatalog.series.filter((s) => !q || s.title.toLowerCase().includes(q));
+
+  const nav: Array<{ id: NavSection; label: string; icon: typeof Home }> = [
+    { id: 'home', label: lang === 'ar' ? 'الرئيسية' : 'Home', icon: Home },
+    { id: 'live', label: lang === 'ar' ? 'البث المباشر' : 'Live TV', icon: Tv },
+    { id: 'movies', label: lang === 'ar' ? 'الأفلام' : 'Movies', icon: Film },
+    { id: 'series', label: lang === 'ar' ? 'المسلسلات' : 'Series', icon: Clapperboard },
+    { id: 'favorites', label: lang === 'ar' ? 'المفضلة' : 'Favorites', icon: Heart },
+    { id: 'sources', label: lang === 'ar' ? 'المصادر' : 'Sources', icon: Server },
+  ];
+
+  return (
+    <div className={`min-h-screen bg-[#0A0D12] text-slate-100 flex ${tvMode ? 'tv-mode text-[17px]' : ''}`}>
+      <aside className="hidden lg:flex w-60 shrink-0 flex-col justify-between border-e border-white/10 p-5 sticky top-0 h-screen">
+        <div className="space-y-6">
+          <div className="text-xl font-bold text-white">JamRun IPTV</div>
+          <nav className="space-y-1">
+            {nav.map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setSection(item.id)}
+                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm ${
+                    section === item.id ? 'bg-[#171E2B] text-amber-400 font-semibold' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Icon className="w-4 h-4" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <div className="space-y-2 border-t border-white/10 pt-4">
+          <button type="button" onClick={() => setTvMode((p) => !p)} className="w-full flex items-center justify-between px-3 py-2 text-xs text-slate-300 rounded-lg hover:bg-white/5">
+            <span className="flex items-center gap-2"><Monitor className="w-3.5 h-3.5" /> TV Mode</span>
+            <span>{tvMode ? 'ON' : 'OFF'}</span>
+          </button>
+          <button type="button" onClick={() => setLang((p) => (p === 'ar' ? 'en' : 'ar'))} className="w-full flex items-center justify-between px-3 py-2 text-xs text-slate-300 rounded-lg hover:bg-white/5">
+            <span className="flex items-center gap-2"><Languages className="w-3.5 h-3.5" /> {lang === 'ar' ? 'العربية' : 'English'}</span>
+            <span>{lang === 'ar' ? 'EN' : 'AR'}</span>
+          </button>
+        </div>
+      </aside>
+
+      <div className="flex-1 min-w-0 flex flex-col pb-16 lg:pb-8">
+        <header className="sticky top-0 z-30 bg-[#0A0D12]/90 backdrop-blur-md border-b border-white/10 px-6 py-4 flex items-center justify-between gap-4">
+          <h1 className="text-lg font-semibold text-white">{nav.find((n) => n.id === section)?.label}</h1>
+          <div className="relative flex-1 max-w-sm">
+            <Search className="w-4 h-4 text-slate-500 absolute top-1/2 -translate-y-1/2 start-3" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search..."
+              className="w-full ps-9 pe-3 py-2 text-xs bg-[#121721] border border-white/10 rounded-lg text-white"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowSourcesModal(true)}
+            className="px-4 py-2 rounded-lg bg-amber-500 text-slate-950 text-xs font-semibold flex items-center gap-1.5"
+          >
+            <Plus className="w-3.5 h-3.5" /> Add Source
+          </button>
+        </header>
+
+        <main className="p-6 max-w-[1300px] w-full mx-auto space-y-8">
+          {section === 'home' && (
+            <>
+              <section className="bg-gradient-to-br from-[#171E2B] to-[#0A0D12] border border-white/10 rounded-2xl p-8 space-y-4">
+                <p className="text-xs font-semibold text-amber-400">JamRun IPTV · {activeSource.name}</p>
+                <h2 className="text-2xl sm:text-3xl font-bold text-white">كل قنواتك وأفلامك في شاشة واحدة</h2>
+                <div className="flex flex-wrap gap-3">
+                  <button type="button" onClick={() => setSection('live')} className="px-5 py-2.5 rounded-lg bg-amber-500 text-slate-950 text-xs font-semibold">
+                    Open Live TV
+                  </button>
+                  <button type="button" onClick={() => setShowSourcesModal(true)} className="px-5 py-2.5 rounded-lg bg-white/10 text-white text-xs font-medium">
+                    Add M3U / Xtream
+                  </button>
+                </div>
+              </section>
+
+              {progressList.length > 0 && (
+                <section className="space-y-3">
+                  <h3 className="text-lg font-semibold text-white">Continue Watching</h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    {progressList.map((item) => (
+                      <button
+                        key={item.mediaId}
+                        type="button"
+                        onClick={() =>
+                          setActivePlayback({
+                            mediaId: item.mediaId,
+                            mediaType: item.mediaType,
+                            title: item.title,
+                            streamUrl: item.streamUrl,
+                            sourceId: item.sourceId,
+                            resumePositionSec: item.positionSec,
+                          })
+                        }
+                        className="bg-[#121721] border border-white/10 rounded-xl p-4 text-start space-y-2"
+                      >
+                        <p className="text-sm font-semibold text-white truncate">{item.title}</p>
+                        <div className="h-1 bg-white/10 rounded-full overflow-hidden">
+                          <div className="h-full bg-amber-500" style={{ width: `${item.durationSec ? Math.min(100, (item.positionSec / item.durationSec) * 100) : 0}%` }} />
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </>
+          )}
+
+          {section === 'live' && (
+            <EpgTimelineView
+              channels={filteredChannels}
+              epgPrograms={epgPrograms}
+              favoriteIds={favoriteIds}
+              onPlayChannel={(ch) =>
+                setActivePlayback({ mediaId: ch.id, mediaType: 'live', title: ch.name, group: ch.group, streamUrl: ch.streamUrl, sourceId: ch.sourceId })
+              }
+              onToggleFavorite={(ch) =>
+                toggleFavorite({ mediaId: ch.id, mediaType: 'live', title: ch.name, logo: ch.logo, group: ch.group, streamUrl: ch.streamUrl, sourceId: ch.sourceId })
+              }
+            />
+          )}
+
+          {section === 'movies' && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+              {filteredMovies.map((m) => (
+                <div key={m.id} className="bg-[#121721] border border-white/10 rounded-xl p-4 flex flex-col justify-between gap-3">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setActivePlayback({
+                        mediaId: m.id,
+                        mediaType: 'movie',
+                        title: m.title,
+                        group: m.group,
+                        streamUrl: m.streamUrl,
+                        sourceId: m.sourceId,
+                        resumePositionSec: progressMap.get(m.id)?.positionSec,
+                      })
+                    }
+                    className="text-start space-y-1"
+                  >
+                    <p className="text-xs text-amber-400">{m.group}</p>
+                    <p className="text-sm font-semibold text-white truncate">{m.title}</p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleFavorite({ mediaId: m.id, mediaType: 'movie', title: m.title, group: m.group, streamUrl: m.streamUrl, sourceId: m.sourceId })}
+                    className={`self-end ${favoriteIds.has(m.id) ? 'text-amber-400' : 'text-slate-500'}`}
+                  >
+                    <Heart className={`w-4 h-4 ${favoriteIds.has(m.id) ? 'fill-amber-400' : ''}`} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {section === 'series' && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+              {filteredSeries.map((sr) => (
+                <button
+                  key={sr.id}
+                  type="button"
+                  onClick={() => setSelectedSeries(sr)}
+                  className="bg-[#121721] border border-white/10 rounded-xl p-4 text-start space-y-1"
+                >
+                  <p className="text-xs text-amber-400">{sr.group}</p>
+                  <p className="text-sm font-semibold text-white truncate">{sr.title}</p>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {section === 'favorites' && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              {favorites.map((fav) => (
+                <div key={fav.mediaId} className="bg-[#121721] border border-white/10 rounded-xl p-4 flex items-center justify-between">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setActivePlayback({ mediaId: fav.mediaId, mediaType: fav.mediaType, title: fav.title, group: fav.group, streamUrl: fav.streamUrl, sourceId: fav.sourceId })
+                    }
+                    className="text-start truncate"
+                  >
+                    <p className="text-xs text-amber-400">{fav.mediaType.toUpperCase()}</p>
+                    <p className="text-sm font-semibold text-white truncate">{fav.title}</p>
+                  </button>
+                  <button type="button" onClick={() => toggleFavorite(fav)} className="text-amber-400">
+                    <Heart className="w-4 h-4 fill-amber-400" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {section === 'sources' && (
+            <div className="bg-[#121721] border border-white/10 rounded-xl divide-y divide-white/5">
+              {sources.map((src) => (
+                <div key={src.id} className="p-4 flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-white truncate">{src.name}</p>
+                    <p className="text-xs text-slate-400 truncate">{src.type} · {src.channelCount}</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {src.id !== activeSourceId && (
+                      <button type="button" onClick={() => setActiveSourceId(src.id)} className="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 text-xs font-semibold">
+                        Activate
+                      </button>
+                    )}
+                    {src.id !== DEMO_SOURCE_ID && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSources((p) => p.filter((s) => s.id !== src.id));
+                          if (activeSourceId === src.id) setActiveSourceId(DEMO_SOURCE_ID);
+                        }}
+                        className="p-2 text-slate-400 hover:text-red-400"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </main>
+      </div>
+
+      {showSourcesModal && (
+        <SourcesModal
+          onClose={() => setShowSourcesModal(false)}
+          onSourceLoaded={({ source, channels, movies, series }) => {
+            setCatalogBySource((prev) => ({ ...prev, [source.id]: { channels, movies, series } }));
+            setSources((prev) => [source, ...prev]);
+            setActiveSourceId(source.id);
+            setSection('live');
+          }}
+        />
+      )}
+
+      {selectedSeries && (
+        <SeriesDetailModal
+          series={selectedSeries}
+          activeSource={activeSource}
+          progressMap={progressMap}
+          onClose={() => setSelectedSeries(null)}
+          onPlayEpisode={(ep, resumeSec) => {
+            setSelectedSeries(null);
+            setActivePlayback({
+              mediaId: ep.id,
+              mediaType: 'series',
+              title: selectedSeries.title,
+              streamUrl: ep.streamUrl,
+              sourceId: selectedSeries.sourceId,
+              resumePositionSec: resumeSec,
+            });
+          }}
+        />
+      )}
+
+      {activePlayback && (
+        <VideoPlayerModal
+          playback={activePlayback}
+          channels={activeCatalog.channels}
+          epgPrograms={epgPrograms}
+          isFavorite={favoriteIds.has(activePlayback.mediaId)}
+          onClose={() => setActivePlayback(null)}
+          onToggleFavorite={() =>
+            toggleFavorite({
+              mediaId: activePlayback.mediaId,
+              mediaType: activePlayback.mediaType,
+              title: activePlayback.title,
+              group: activePlayback.group,
+              streamUrl: activePlayback.streamUrl,
+              sourceId: activePlayback.sourceId,
+            })
+          }
+          onSwitchChannel={(ch) =>
+            setActivePlayback({ mediaId: ch.id, mediaType: 'live', title: ch.name, group: ch.group, streamUrl: ch.streamUrl, sourceId: ch.sourceId })
+          }
+          onSaveProgress={(pos, dur) => {
+            setProgressList((prev) => [
+              {
+                mediaId: activePlayback.mediaId,
+                mediaType: activePlayback.mediaType,
+                title: activePlayback.title,
+                streamUrl: activePlayback.streamUrl,
+                sourceId: activePlayback.sourceId,
+                positionSec: pos,
+                durationSec: dur,
+                updatedAtMs: Date.now(),
+              },
+              ...prev.filter((p) => p.mediaId !== activePlayback.mediaId),
+            ]);
+          }}
+        />
+      )}
+    </div>
+  );
+}
